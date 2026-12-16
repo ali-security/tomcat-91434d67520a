@@ -146,10 +146,10 @@ public class TestCGIServletScriptLookup extends TomcatBaseTest {
 
         startTomcat(docBase, null, true);
 
-        // Protected by the security constraint
+        // Protected by the security constraint (no roles permitted)
         ByteChunk res = new ByteChunk();
         int rc = getUrl("http://localhost:" + getPort() + "/cgi-bin/test.sh", res, null);
-        Assert.assertEquals(HttpServletResponse.SC_UNAUTHORIZED, rc);
+        Assert.assertEquals(HttpServletResponse.SC_FORBIDDEN, rc);
         Assert.assertFalse(res.toString(), res.toString().contains(MARKER));
 
         // Different case - not matched by the constraint, must not be found
@@ -219,6 +219,8 @@ public class TestCGIServletScriptLookup extends TomcatBaseTest {
     private void startTomcat(File docBase, File scriptJar, boolean protect) throws Exception {
         Tomcat tomcat = getTomcatInstance();
         Context ctx = tomcat.addContext("", docBase.getAbsolutePath());
+        // CGIServlet is a restricted class
+        ctx.setPrivileged(true);
 
         if (scriptJar != null) {
             ctx.setResources(new StandardRoot(ctx));

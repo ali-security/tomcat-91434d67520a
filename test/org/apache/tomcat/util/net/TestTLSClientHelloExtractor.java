@@ -18,6 +18,7 @@ package org.apache.tomcat.util.net;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -70,6 +71,66 @@ public class TestTLSClientHelloExtractor {
         testInput.put((byte) 0);
 
         doTestInputNeedRead(testInput);
+    }
+
+
+    @Test
+    public void testSniValid() throws IOException {
+        TLSClientHelloExtractor extractor = new TLSClientHelloExtractor(createClientHelloWithSni("localhost"));
+        Assert.assertEquals(ExtractorResult.COMPLETE, extractor.getResult());
+        Assert.assertEquals("localhost", extractor.getSNIValue());
+    }
+
+
+    @Test(expected=IOException.class)
+    public void testSniTrailingPeriod() throws IOException {
+        // RFC 6066 does not permit a trailing period in the SNI host name
+        new TLSClientHelloExtractor(createClientHelloWithSni("localhost."));
+    }
+
+
+    private static ByteBuffer createClientHelloWithSni(String sni) {
+        byte[] name = sni.getBytes(StandardCharsets.US_ASCII);
+        ByteBuffer testInput = ByteBuffer.allocate(1024);
+
+        // TLS handshake
+        testInput.put((byte) 22);
+        // TLS 1.0
+        testInput.put((byte) 3);
+        testInput.put((byte) 1);
+        // Record length
+        testInput.putShort((short) (56 + name.length));
+        // Type 1 (client hello)
+        testInput.put((byte) 1);
+        // Client hello size (3 bytes)
+        testInput.put((byte) 0);
+        testInput.putShort((short) (52 + name.length));
+        // TLS 1.2
+        testInput.put((byte) 3);
+        testInput.put((byte) 3);
+        // Random
+        testInput.put(new byte[32]);
+        // Session ID length
+        testInput.put((byte) 0);
+        // Cipher suites - TLS_RSA_WITH_AES_128_CBC_SHA only
+        testInput.putShort((short) 2);
+        testInput.putShort((short) 0x002F);
+        // Compression methods - null only
+        testInput.put((byte) 1);
+        testInput.put((byte) 0);
+        // Extensions length
+        testInput.putShort((short) (9 + name.length));
+        // Server name extension
+        testInput.putShort((short) 0);
+        testInput.putShort((short) (5 + name.length));
+        // Server name list length
+        testInput.putShort((short) (3 + name.length));
+        // Host name
+        testInput.put((byte) 0);
+        testInput.putShort((short) name.length);
+        testInput.put(name);
+
+        return testInput;
     }
 
 

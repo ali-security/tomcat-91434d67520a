@@ -164,7 +164,7 @@ public class TestHttp2Limits extends Http2TestBase {
         // 500ms per frame write delay to give server a chance to process the
         // stream reset and the connection reset before the request is fully
         // sent.
-        doTestHeaderLimits(1, 32*1024, 1024, 500, FailureMode.CONNECTION_RESET);
+        doTestHeaderLimits(1, 32*1024, 1024, 500, FailureMode.STREAM_RESET_THEN_CONNECTION_RESET);
     }
 
 
@@ -186,6 +186,45 @@ public class TestHttp2Limits extends Http2TestBase {
     public void testHeaderLimits10x512k() throws Exception {
         // Bug 60232
         doTestHeaderLimits(10, 512*1024, FailureMode.CONNECTION_RESET);
+    }
+
+
+    @Test
+    public void testHeaderLimitsCountWithoutEndOfHeaders() throws Exception {
+        // The header count limit is exceeded but the end of headers flag is
+        // never sent. The stream must be reset as soon as the limit is
+        // exceeded rather than once all the headers have been received.
+        List<String[]> customHeaders = new ArrayList<>();
+        for (int i = 0; i < 2 * Constants.DEFAULT_MAX_HEADER_COUNT; i++) {
+            customHeaders.add(new String[] {"X-TomcatTest" + i, "abc"});
+        }
+
+        enableHttp2();
+        configureAndStartWebApplication();
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(16 * 1024);
+        populateHeadersPayload(headersPayload, customHeaders, "/simple");
+
+        // Send the headers as a HEADERS frame followed by CONTINUATION frames.
+        // Passing -1 for left means the end of headers flag is never set.
+        int written = 0;
+        int left = headersPayload.limit();
+        while (left > 0) {
+            int thisTime = Math.min(left, 1024);
+            populateFrameHeader(frameHeader, written, -1, thisTime, 3);
+            writeFrame(frameHeader, headersPayload, written, thisTime);
+            left -= thisTime;
+            written += thisTime;
+        }
+
+        // Expect a stream reset
+        parser.readFrame();
+        Assert.assertEquals("3-RST-[11]\n", output.getTrace());
     }
 
 
@@ -282,6 +321,13 @@ public class TestHttp2Limits extends Http2TestBase {
             Assert.assertNull(e);
             break;
         }
+        case STREAM_RESET_THEN_CONNECTION_RESET: {
+                // Expect a stream reset
+                parser.readFrame(true);
+                Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+                output.clearTrace();
+            }
+                //$FALL-THROUGH$
         case CONNECTION_RESET: {
             // This message uses i18n and needs to be used in a regular
             // expression (since we don't know the connection ID). Generate the
@@ -537,6 +583,10 @@ public class TestHttp2Limits extends Http2TestBase {
             Assert.assertEquals("3-RST-[11]\n", output.getTrace());
             break;
         }
+        case STREAM_RESET_THEN_CONNECTION_RESET: {
+                Assert.fail("Not used");
+                break;
+            }
         case CONNECTION_RESET: {
             // NIO2 can sometimes send window updates depending timing
             skipWindowSizeFrames();
@@ -559,6 +609,7 @@ public class TestHttp2Limits extends Http2TestBase {
         NONE,
         STREAM_RESET,
         CONNECTION_RESET,
+        STREAM_RESET_THEN_CONNECTION_RESET,
 
     }
 

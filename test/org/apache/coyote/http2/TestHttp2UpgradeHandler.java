@@ -16,6 +16,8 @@
  */
 package org.apache.coyote.http2;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 
@@ -184,6 +186,108 @@ public class TestHttp2UpgradeHandler extends Http2TestBase {
                     "1-Body-39\n" +
                     "1-EndOfStream\n"
                     , output.getTrace());
+        }
+    }
+
+
+    @Test
+    public void testActiveConnectionCountAndHeaderLimits() throws Exception {
+        enableHttp2();
+        // Short keep-alive timeout so the idle connection is closed quickly
+        http2Protocol.setKeepAliveTimeout(2000);
+        // A simple GET request has four headers so this limit is exceeded
+        http2Protocol.setMaxHeaderCount(2);
+
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctxt = tomcat.addContext("", null);
+        Tomcat.addServlet(ctxt, "simple", new SimpleServlet());
+        ctxt.addServletMappingDecoded("/simple", "simple");
+
+        tomcat.start();
+
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        byte[] frameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+
+        // Requests that exceed the header limits must not corrupt the count of
+        // active streams
+        for (int stream = 3; stream < 8; stream += 2) {
+            buildSimpleGetRequest(frameHeader, headersPayload, null, stream);
+            writeFrame(frameHeader, headersPayload);
+
+            parser.readFrame(true);
+            Assert.assertEquals(stream + "-RST-[11]\n", output.getTrace());
+            output.clearTrace();
+
+            headersPayload.clear();
+        }
+
+        // No streams are active so the connection must be closed once the
+        // keep-alive timeout expires
+        doTestConnectionClosedAfterKeepAliveTimeout();
+    }
+
+
+    @Test
+    public void testActiveConnectionCountAndServerReset() throws Exception {
+        enableHttp2();
+        // Short keep-alive timeout so the idle connection is closed quickly
+        http2Protocol.setKeepAliveTimeout(2000);
+
+        Tomcat tomcat = getTomcatInstance();
+
+        Context ctxt = tomcat.addContext("", null);
+        Tomcat.addServlet(ctxt, "simple", new SimpleServlet());
+        ctxt.addServletMappingDecoded("/simple", "simple");
+
+        tomcat.start();
+
+        openClientConnection();
+        doHttpUpgrade();
+        sendClientPreface();
+        validateHttp2InitialResponse();
+
+        // POST to an end-point that does not exist without sending the request
+        // body. Once the 404 response has been written the server resets the
+        // (still active) stream because the request body was not read.
+        byte[] headersFrameHeader = new byte[9];
+        ByteBuffer headersPayload = ByteBuffer.allocate(128);
+        byte[] dataFrameHeader = new byte[9];
+        ByteBuffer dataPayload = ByteBuffer.allocate(128);
+        buildPostRequest(headersFrameHeader, headersPayload, false, null, 1024, "/path-does-not-exist",
+                dataFrameHeader, dataPayload, null, null, null, 3);
+        writeFrame(headersFrameHeader, headersPayload);
+
+        // Response headers, response body and then the stream reset
+        int frames = 0;
+        while (!output.getTrace().contains("3-RST-") && frames < 10) {
+            parser.readFrame(true);
+            frames++;
+        }
+        Assert.assertTrue(output.getTrace(), output.getTrace().endsWith("3-RST-[8]\n"));
+        output.clearTrace();
+
+        // The stream reset by the server must be removed from the count of
+        // active streams so the connection must be closed once the keep-alive
+        // timeout expires
+        doTestConnectionClosedAfterKeepAliveTimeout();
+    }
+
+
+    private void doTestConnectionClosedAfterKeepAliveTimeout() throws Exception {
+        try {
+            parser.readFrame(true);
+            Assert.assertTrue(output.getTrace(), output.getTrace().startsWith("0-Goaway-"));
+        } catch (SocketTimeoutException ste) {
+            Assert.fail("Connection was not closed after the keep-alive timeout");
+        } catch (IOException ioe) {
+            // Server closed connection before client has a chance to read
+            // the Goaway frame. Treat this as a pass.
         }
     }
 }

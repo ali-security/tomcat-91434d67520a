@@ -223,7 +223,7 @@ public class TestHttp2Limits extends Http2TestBase {
         }
 
         // Expect a stream reset
-        parser.readFrame();
+        parser.readFrame(true);
         Assert.assertEquals("3-RST-[11]\n", output.getTrace());
     }
 
